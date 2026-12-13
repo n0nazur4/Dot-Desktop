@@ -38,7 +38,7 @@ function attach({db,stmt,get,set,tx,event,worker,one,ticket,claim,token,run,lead
    return {defaultRoute:'local',browserRequired:false,listener:l,offerHours:windowMs/3600000,
      connection:live.includes(l.state)?l.state:p?'awaiting_receiver':declined?'declined':l.state,
      invitationId:p?invitationId(p):undefined,invitationScope:p?(p.only.length?'selected':'queue'):undefined,
-     declined:declined||undefined,
+     wakeState:p?.wake,invitationJobs:p?.only,declined:declined||undefined,
      invitationUntil:p?.until||null,needsStart:!live.includes(l.state)&&!p};
  }
  function decline(ref,reason){
@@ -47,6 +47,12 @@ function attach({db,stmt,get,set,tx,event,worker,one,ticket,claim,token,run,lead
      requireThat(p&&invitationId(p)===ref,'启动提示已变化、已领取或已失效，未更改接单状态');
      requireThat(['delegation','model','access','billing','other'].includes(reason),'请选择明确的拒绝原因');
      save('queueDeclined',{reason,at:Date.now(),only:p.only});
+     if(p.wake==='attempted')for(const k of p.only){
+       if(!eligible(k))continue;
+       stmt('UPDATE assignments SET offered_until=NULL WHERE id=?').run(k);
+       stmt('UPDATE local_offers SET issue=? WHERE id=?').run('Dot 拒绝启动：'+reason,k);
+       event(k,'queued','Dot 拒绝启动，已暂停原单：'+reason);
+     }
      save('queueInvite',null);
      return summary();
    });
@@ -77,7 +83,27 @@ function attach({db,stmt,get,set,tx,event,worker,one,ticket,claim,token,run,lead
    save('queueWindow',null);
    db.exec("UPDATE listeners SET active=0; UPDATE assignments SET offered_until=NULL; UPDATE local_offers SET issue='已停止接单，保留原单，请明确重新入队' WHERE id IN (SELECT id FROM tasks WHERE state='queued')");
  }
- function connect(seconds,only,fast=false){
+ function wakeAction(ref,action){
+   return tx(()=>{
+     const p=pending();
+     requireThat(p&&invitationId(p)===ref,'启动码已变化或失效');
+     if(action==='revoke'){
+       save('queueInvite',null);
+       return summary();
+     }
+     requireThat(p.wake==='ready'&&p.web===get('web')&&!live.includes(listener().state),'不可重复发送或绑定已变化');
+     for(const k of p.only){
+       requireThat(eligible(k),'工单已不可领取');
+       check?.(k);
+       requireThat(!get('wakeSent:'+k),'此工单已尝试发送');
+       set('wakeSent:'+k,ref);
+     }
+     p.wake='attempted';
+     save('queueInvite',p);
+     return {mayClick:true,invitationId:ref};
+   });
+ }
+ function connect(seconds,only,fast=false,title=null){
    return tx(()=>{
      const l=listener();
      if(live.includes(l.state))return {alreadyActive:true,listener:l};
@@ -88,16 +114,22 @@ function attach({db,stmt,get,set,tx,event,worker,one,ticket,claim,token,run,lead
      }
      if(only.length&&only.every(k=>stmt('SELECT mode FROM job_options WHERE id=?').get(k)?.mode?.startsWith('fast')))fast=true;
      let r=pending();
+     if(title!==null){
+       requireThat(get('web')&&only.length&&only.length<=10&&title.length===only.length&&title.every(t=>typeof t==='string'&&t.trim()&&/^[\p{L}\p{N} ._-]{1,60}$/u.test(t)),'每张原单需要简短任务名，最多十张，并须绑定个人 Dot');
+       for(const k of only)requireThat(!get('wakeSent:'+k),'已尝试发送，请查原单');
+     }
+     requireThat(!r||((r.title??null)===title&&!r.wake),'已有启动提示，不能重复自动发送');
      if(r){
        requireThat(r.seconds===seconds&&!!r.fast===fast&&JSON.stringify(r.only)===JSON.stringify(only),'已有不同的待用启动提示，不能覆盖。可用 disconnect 撤销待用提示。');
      }else{
        r={code:key(),seconds,only,fast,until:Date.now()+entryTTL};
+       if(title!==null)Object.assign(r,{title,web:get('web'),wake:'ready'});
        save('queueInvite',r);
        save('queueDeclined',null);
      }
      const limited=only.length?'仅接这 '+only.length+' 张已指定的本机工单（'+only.join('、')+'）。完成后结束，不接别的任务。':'只接我在本机派工台明确授权入队的任务，一次一张，未授权的任务不要做。';
      const prompt=[lead+guard+(fast?'请求 Fast，仅用现有套餐，如没有独立开关保留原模型并说明。':''),
-       '请让同一个子代理现在开始接单，最多待命 '+seconds+' 秒。'+limited,
+       (title?only.map((k,i)=>k+'「'+title[i]+'」').join('、')+'。':'')+'请让同一个子代理现在开始接单，最多待命 '+seconds+' 秒。'+limited,
        '每次取得工单都按 task、cwd 和 modeRequest 执行并逐单用 report 回报结果，核对回执后再按 next 继续。没有 next、到期或收到停止信号即停。请先在本机 PowerShell 执行一次这条命令',
        run+'accept '+r.code].join(' ');
      return {prompt,seconds,only,fastRequested:fast,invitationId:invitationId(r),validUntil:r.until,oneUse:true,connection:'awaiting_receiver'};
@@ -211,6 +243,6 @@ function attach({db,stmt,get,set,tx,event,worker,one,ticket,claim,token,run,lead
      pause(Math.min(300,Math.max(1,until-Date.now())));
    }
  }
- return {local,listener,add,stage,summary,offer,pauseOffer,clear,connect,disconnect,decline,listen,canContinue};
+ return {local,listener,add,stage,summary,offer,pauseOffer,clear,connect,disconnect,decline,listen,canContinue,wakeAction};
 }
 module.exports={attach};

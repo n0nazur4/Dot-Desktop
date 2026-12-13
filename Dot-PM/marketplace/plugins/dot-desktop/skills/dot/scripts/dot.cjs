@@ -65,7 +65,7 @@ function ticket(k){
 }
 function listener(){return queue.listener()}
 function health(){
- return {version:'0.6.0',pm:true,defaultFollow:false,paired:!!get('ack'),bound:!!(get('chat')||get('web')),webBound:!!get('web'),...queue.summary(),webBusy:web.lock()||null,
+ return {version:'0.7.0',pm:true,defaultFollow:false,paired:!!get('ack'),bound:!!(get('chat')||get('web')),webBound:!!get('web'),...queue.summary(),webBusy:web.lock()||null,
    jobs:stmt("SELECT state,count(*) AS count FROM tasks WHERE state NOT IN ('done','failed','cancelled') GROUP BY state").all(),
    offers:stmt("SELECT count(*) AS n FROM tasks t JOIN assignments a USING(id) WHERE t.state='queued' AND a.offered_until>?").get(Date.now()).n};
 }
@@ -117,14 +117,75 @@ function duration(value,def,max){
  requireThat(Number.isInteger(n)&&n>=1&&n<=max,'秒数应为 1 到 '+max);
  return n;
 }
+ function dispatchResult(k){
+   const result={...snapshot(k),...handoff};
+   if(result.phase==='offline'&&get('web')&&queue.summary().needsStart&&!get('wakeSent:'+k)){
+     result.wake={id:k,channel:'background',command:'wake'};
+     result.nextAction='wake_background';
+     result.controllerHint='已授权 Dot 自动派工时按 references/delivery.md 后台唤醒本次单号一次，交接后直接返回。';
+   }
+   return result;
+ }
+function submit(request,items){
+ const mode=items[0]==='--mode'?items.splice(0,2)[1]:get('mode')||'fast';
+ requireThat(Object.hasOwn(modes,mode),'不支持的模式');
+ requireThat(get('ack')&&get('web'),'尚未完成个人 Dot 后台绑定');
+ requireThat(/^[A-Za-z0-9_-]{8,100}$/.test(request||'')&&items.length&&items.length%2===0&&items.length<=20,'需要请求编号和成对的短标题、任务');
+ const jobs=[];
+ for(let i=0;i<items.length;i+=2){
+   const title=items[i].trim(),task=items[i+1].trim();
+   requireThat(/^[\p{L}\p{N} ._-]{1,60}$/u.test(title)&&task&&task.length<=100000,'需要非空任务和脱敏短标题');
+   jobs.push({title,task});
+ }
+ const hash=x=>require('node:crypto').createHash('sha256').update(JSON.stringify(x)).digest('hex');
+ const key='submission:'+hash([worker,process.cwd(),request]);
+ const digest=hash([jobs,mode]);
+ const ids=tx(()=>{
+   const prev=JSON.parse(get(key)||'null');
+   if(prev){
+     requireThat(prev.digest===digest,'同一请求内容发生变化，未重新派发');
+     return prev.ids;
+   }
+   const ids=jobs.map(j=>enqueue(j.task,mode,true));
+   set(key,JSON.stringify({digest,ids}));
+   return ids;
+ });
+ const rows=ids.map(dispatchResult);
+ const h=queue.summary();
+ const pending=rows.filter(j=>j.state==='queued'&&j.automatic);
+ const out={ids,connection:h.connection,rows:rows.map(j=>({id:j.id,phase:j.phase,label:j.label})),nextAction:'return'};
+ if(!pending.length){
+   if(h.declined?.only?.some(k=>ids.includes(k)))out.declined=h.declined.reason;
+   return out;
+ }
+ if(h.invitationId){
+   out.nextAction='check_receipt';
+   out.sameScope=JSON.stringify(ids)===JSON.stringify(h.invitationJobs);
+   return out;
+ }
+ if(!h.needsStart){
+   if(h.listener.scope==='selected')out.nextAction='check_scope';
+   return out;
+ }
+ if(ids.some(k=>get('wakeSent:'+k))||pending.length!==ids.length){
+   out.nextAction='check_receipt';
+   return out;
+ }
+ const start=queue.connect(300,ids,false,jobs.map(j=>j.title));
+ if(start.alreadyActive)return out;
+ return {...out,nextAction:'send_background',destination:get('web'),start};
+}
 function create(automatic){
  const input=[id,...args];
  const mode=input[0]==='--mode'?input.splice(0,2)[1]:get('mode')||'standard';
  requireThat(Object.hasOwn(modes,mode),'不支持的模式');
  const task=(input[0]==='--file'?fs.readFileSync(input[1],'utf8'):input.join(' ')).trim();
  requireThat(task&&task.length<=100000,'任务需有明确内容，最多十万字');
- const k='DT-'+token();
- tx(()=>{
+ const k=tx(()=>enqueue(task,mode,automatic));
+ return automatic?dispatchResult(k):{...snapshot(k),chat:get('chat')||null,prompt:prompt(k)};
+}
+function enqueue(task,mode,automatic){
+   const k='DT-'+token();
    if(automatic)requireThat(get('ack'),'尚未收到配对回执');
    const now=Date.now();
    stmt('INSERT INTO tasks VALUES(?,?,?,?,?,NULL)').run(k,task,process.cwd(),'queued',now);
@@ -133,8 +194,7 @@ function create(automatic){
    else stmt('INSERT INTO assignments(id,queued) VALUES(?,?)').run(k,now);
    stmt('INSERT INTO job_origins VALUES(?,?)').run(k,worker);
    event(k,'queued',automatic?'已入本机队列，等待 Dot 领取':'已建单，尚未投递');
- });
- return automatic?{...snapshot(k),...handoff}:{...snapshot(k),chat:get('chat')||null,prompt:prompt(k)};
+   return k;
 }
 function claim(k,session=null){
  const j=ticket(k);
@@ -331,11 +391,20 @@ function main(){
    const result=stmt('PRAGMA quick_check(1)').get().quick_check;
    const testPrompt=lead+guard+' '+run+'accept';
    print({version:h.version,node:process.versions.node,database:result,route:h.defaultRoute,
-     singleLine:!/[\r\n\u2028\u2029]/.test(testPrompt),paired:h.paired,connection:h.connection,
+     singleLine:!/[\r\n\u2028\u2029]/.test(testPrompt),paired:h.paired,webBound:h.webBound,connection:h.connection,
      offeredCount:h.offers,declineReason:h.declined?.reason,scope:h.invitationScope||h.listener.scope,
      externalChecks:false,detail:'仅检查本机安装和队列。设备权限、委派资格、模型和额度需以实际回执为准。'});
    break;
  }
+ case 'submit':print(submit(id,args));break;
+ case 'wake':{
+   const pairs=[id,...args];
+   requireThat(pairs.length%2===0,'按单号、任务名交替提供参数');
+   print(queue.connect(300,pairs.filter((_,i)=>i%2===0),false,pairs.filter((_,i)=>i%2===1)));
+   break;
+ }
+ case 'wake-arm':print(queue.wakeAction(id,'arm'));break;
+ case 'revoke-start':print(queue.wakeAction(id,'revoke'));break;
  case 'decline-start':print(queue.decline(id,args[0]));break;
  case 'speed':requireThat(args[0]==='fastest','本单加速用 speed 任务号 fastest');print({...requestSpeed(id),...handoff});break;
  case 'speed-ack':print(answerSpeed(id));break;
@@ -397,7 +466,7 @@ function main(){
  case 'next':requireThat(/^[A-F0-9]{24}$/.test(id||''),'接单窗口无效');print(queue.listen(null,id));break;
  case 'offline':tx(queue.clear);print(health());break;
  case 'new':case 'dispatch':print(create(cmd==='dispatch'));break;
- case 'offer':tx(()=>queue.offer(id));print({...snapshot(id),...handoff});break;
+ case 'offer':tx(()=>queue.offer(id));print(dispatchResult(id));break;
  case 'hold':tx(()=>queue.pauseOffer(id));print({...snapshot(id),...handoff});break;
  case 'prompt':requireThat(ticket(id).state==='queued','任务已被领取或结束');print({id,prompt:prompt(id)});break;
  case 'claim':print(tx(()=>claim(id)));break;

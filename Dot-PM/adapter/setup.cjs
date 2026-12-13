@@ -100,7 +100,7 @@ function plan(root){
      changes.push({dest:src,previous:before,data:adapter});
    }
    if(digest(old)!==digest(updated)){
-     if(digest(old)!=='670c83aeb4d3042d4d6dac37ccf3182abcd68d529ec603d192f81eb1e7807123')throw Error('已修改过的 PM 使用说明，保留现状');
+     if(!['670c83aeb4d3042d4d6dac37ccf3182abcd68d529ec603d192f81eb1e7807123','f507cba7e21690571fca88941a0a083a820f89fc32b31ae74867ccff40e82e36'].includes(digest(old)))throw Error('已修改过的 PM 使用说明，保留现状');
      const next=old.includes('\r\n')?updated.replace(/\r?\n/g,'\r\n'):updated;
      changes.push({dest:guide,previous:text,data:text.replace(old,()=>next)});
    }

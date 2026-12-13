@@ -38,6 +38,52 @@ async function main(){
  const target='https://chatgpt.com/dots/'+'a'.repeat(64)+'~'+'b'.repeat(32);
  assert.throws(()=>q('bind-web',ack,pin,target.replace('chatgpt.com','other.com')));
  assert(q('bind-web',ack,pin,target).webBound);
+ {
+   const request=['submit','sample-request-001','--mode','fast-persistent','核验安装','private contents','核验版本','private version'];
+   const out=q(...request);
+   assert.equal(out.nextAction,'send_background');
+   assert.equal(out.destination,target);
+   assert.deepEqual(out.start.only,out.ids);
+   assert.equal(out.ids.length,2);
+   assert(out.start.fastRequested);
+   assert(!JSON.stringify(out).includes('private contents'));
+   const retry=q(...request);
+   assert.deepEqual(retry.ids,out.ids);
+   assert.equal(retry.nextAction,'check_receipt');
+   assert(!retry.start);
+   assert.throws(()=>q(...request,'新增','unapproved'));
+   assert(q('wake-arm',out.start.invitationId).mayClick);
+   q('decline-start',out.start.invitationId,'delegation');
+   assert.equal(q(...request).declined,'delegation');
+   for(const job of out.ids)q('cancel',job);
+   const single=['submit','single-request-01','核对版本','read only'];
+   const first=q(...single);
+   assert.equal(first.nextAction,'send_background');
+   assert.equal(first.ids.length,1);
+   assert(first.start.fastRequested);
+   assert(q('wake-arm',first.start.invitationId).mayClick);
+   q('decline-start',first.start.invitationId,'delegation');
+   const refused=q(...single);
+   assert(!refused.start);
+   assert.equal(refused.declined,'delegation');
+   assert.equal(q('receipt',first.ids[0]).automatic,false);
+   q('cancel',first.ids[0]);
+ }
+ {
+ const left=q('dispatch','private task one'),right=q('dispatch','private task two');
+ assert.equal(left.wake.id,left.id);
+ const argsWake=['wake',left.id,'check version',right.id,'check entry'];
+ const w=q(...argsWake);
+ assert.deepEqual(w.only,[left.id,right.id]);
+ assert(!w.prompt.includes('private task'));
+ assert.throws(()=>q('revoke-start','wrong'));
+ assert.throws(()=>q(...argsWake));
+ assert(q('wake-arm',w.invitationId).mayClick);
+ assert.throws(()=>q('wake-arm',w.invitationId));
+ q('revoke-start',w.invitationId);
+ assert.throws(()=>q(...argsWake));
+ for(const job of [left,right])q('cancel',job.id);
+ }
  assert.equal(q('mode').mode,'standard');
  for(const mode of ['standard','fast','persistent','fast-persistent']){
    const body='只算 17 × 23，报告两步';

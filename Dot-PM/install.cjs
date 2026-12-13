@@ -48,7 +48,7 @@ function main(){
  console.log('已接入 Schlenk '+pm.roots.join('、'));
  if(pm.backup)console.log('已备份原 PM 文件到 '+pm.backup);
  console.log('Dot 派工台 '+version+' 已安装。');
- console.log(health.paired?'已保留个人 Dot 配对。':'在 Codex 输入 $dot 开始接单，首次连接会同时配对。');
+ console.log('在 Codex 输入 $dot 自检。首次使用或缺少网页绑定时，输入 $dot 配对并绑定当前个人 Dot。');
  console.log('请在 Codex 新对话输入 $dot 进度 。如未刷新，请重启桌面版。');
  if(fs.existsSync(backup))console.log('已备份原版本到 '+backup);
 }

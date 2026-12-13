@@ -1,6 +1,6 @@
 {
   "name": "dot-desktop",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "在 Codex Desktop 里把具体任务交给个人 Dot，按实际回执追踪进度。",
   "skills": "./skills/",
   "interface": {
@@ -8,7 +8,15 @@
     "shortDescription": "派给 Astra Ultra，选择快速或持续模式，查看进度和历史",
     "longDescription": "通过本机队列派工，在线接单无需操作浏览器，支持快速、持续、组合模式与协作式取消。模式按提示词请求，以实际回报为准。",
     "category": "Productivity",
-    "capabilities": ["Interactive", "Write", "Read"],
-    "defaultPrompt": ["连接 Dot，在本机队列接单", "用 Dot 快速模式派工", "用 Dot 持续模式跟踪任务"]
+    "capabilities": [
+      "Interactive",
+      "Write",
+      "Read"
+    ],
+    "defaultPrompt": [
+      "$dot 只读核对安装说明，并独立检查测试覆盖情况",
+      "$dot 进度",
+      "$dot 自检"
+    ]
   }
 }
