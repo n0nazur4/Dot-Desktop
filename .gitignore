@@ -1,0 +1,10 @@
+*.zip
+*.sqlite*
+*.db*
+*.log
+*.bak
+*.jsonl
+node_modules/
+.env*
+auth.json
+config.toml
